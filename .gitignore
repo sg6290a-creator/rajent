@@ -1,0 +1,19 @@
+# Local credentials, logs and build products
+.env
+.env.*
+*.pem
+*.key
+*.crt
+*.p12
+*.pcap
+*.pcapng
+*.snapshot
+*.log
+BCAPI_live_fields.md
+.venv/
+__pycache__/
+*.pyc
+build/
+install/
+log/
+.local/
