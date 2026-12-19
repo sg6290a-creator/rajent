@@ -1,74 +1,77 @@
-#!/usr/bin/env python3
-"""Read-only probe for the legacy rajant-api 0.1.1 IPv4 client, or import collect_present().
-
-This is a compatibility-test utility, NOT the low-latency streaming implementation.
-Never writes device config; output consists only of received field names and types.
-The legacy client uses IPv4 and old ssl.wrap_socket (try Python 3.11).
-"""
 import argparse
-import getpass
+import asyncio
+import math
 from pathlib import Path
-from time import monotonic, sleep
 
-def collect_present(message, prefix='state', output=None):
-    """Enumerate fields present in a decoded protobuf message; omit all scalar values."""
+from google.protobuf.descriptor_pb2 import FieldDescriptorProto
+from google.protobuf.message import DecodeError
+
+from bridge.bcapi.auth import Denied, login, read_password
+from bridge.bcapi.connection import connect
+from bridge.bcapi.frame import ProtocolError, receive
+from bridge.sources.direct import poll
+
+
+def collect_present(message, prefix="state", output=None):
     if output is None:
-        output={}
-    for fd,val in message.ListFields():
-        repeated = fd.label == fd.LABEL_REPEATED if not hasattr(fd,'is_repeated') else fd.is_repeated
-        path = f'{prefix}.{fd.name}' + ('[]' if repeated else '')
-        typ = fd.message_type.full_name if fd.message_type else fd.enum_type.full_name if fd.enum_type else str(fd.type)
-        output[path]=(typ, 'repeated' if repeated else 'singular')
-        if fd.message_type:
-            if repeated:
-                for item in val:
-                    collect_present(item,path,output)
-            else:
-                collect_present(val,path,output)
+        output = {}
+    for field, value in message.ListFields():
+        path = f"{prefix}.{field.name}" + ("[]" if field.is_repeated else "")
+        descriptor = field.message_type or field.enum_type
+        kind = descriptor.full_name if descriptor else FieldDescriptorProto.Type.Name(field.type)[5:].lower()
+        output[path] = (kind, "repeated" if field.is_repeated else "singular")
+        if field.message_type:
+            for item in value if field.is_repeated else (value,):
+                collect_present(item, path, output)
     return output
 
-def write_markdown(output, filename, samples, timings):
-    lines=['# BCAPI fields actually present (legacy schema decoder)','',
-           f'- Successful samples: {samples}',f'- Distinct paths: {len(output)}',
-           '- Values are intentionally omitted. Unknown fields outside the decoder schema are not listed.',
-           '- Timings below include the legacy ping/request/response method; they are not the source update frequency.',
-           '','| Path | Protobuf type (scalar type ID or referenced type) | Cardinality |','|---|---|---|']
-    lines.extend(f'| `{key}` | `{typ}` | {card} |' for key,(typ,card) in sorted(output.items()))
-    if timings: lines.extend(['','Request time (s): '+', '.join(f'{t:.4f}' for t in timings)])
-    Path(filename).write_text('\n'.join(lines)+'\n',encoding='utf-8')
+
+async def inspect_state(args, password):
+    fields = {}
+    reader, writer = await asyncio.wait_for(connect(args.host, args.port, args.pin, args.ca), 8)
+    try:
+        async with asyncio.timeout(8):
+            hello = (await receive(reader))[0]
+            await login(reader, writer, hello, password)
+        for i in range(args.samples):
+            if i:
+                await asyncio.sleep(args.interval)
+            frame, _ = await asyncio.wait_for(poll(reader, writer, 3 + 2*i), 8)
+            collect_present(frame[0].state, output=fields)
+    finally:
+        writer.close()
+    return fields
+
 
 def main():
-    p=argparse.ArgumentParser(description=__doc__)
-    p.add_argument('--host',required=True,help='Reachable IPv4 address of your authorized device')
-    p.add_argument('--port',type=int,default=2300)
-    p.add_argument('--samples',type=int,default=5)
-    p.add_argument('--interval',type=float,default=1.0)
-    p.add_argument('--output',default='BCAPI_live_fields.md')
-    args=p.parse_args()
-    if args.samples<1 or args.interval<0: p.error('samples >= 1 and interval >= 0 required')
-    from ipaddress import IPv4Address
-    try: IPv4Address(args.host)
-    except ValueError: p.error('The legacy client is IPv4-only. A reachable IPv4 address is required.')
-    try: from rajant_api import Breadcrumb
-    except ImportError as e: p.error(f'Legacy rajant-api import failed: {e}. See Python version/dependencies.')
-    password=getpass.getpass('Rajant VIEW role password: ')
-    bc=Breadcrumb(host=args.host,port=args.port,role='VIEW',password=password)
-    fields={};times=[];ok=0
+    parser = argparse.ArgumentParser(description="List observed BCAPI state paths and types only")
+    parser.add_argument("--host")
+    parser.add_argument("--port", type=int, default=2300)
+    trust = parser.add_mutually_exclusive_group()
+    trust.add_argument("--pin")
+    trust.add_argument("--ca")
+    parser.add_argument("--password-file", type=Path)
+    parser.add_argument("--samples", type=int, default=1)
+    parser.add_argument("--interval", type=float, default=1)
+    args = parser.parse_args()
+    if args.samples < 1 or not math.isfinite(args.interval) or args.interval < 0:
+        parser.error("invalid samples or interval")
     try:
-        if not bc.authenticate():
-            raise SystemExit('Authentication failed; no output created. Check IPv4, VIEW credentials, TLS compatibility.')
-        for idx in range(args.samples):
-            t=monotonic()
-            state=bc.get_state()
-            if state is not False and hasattr(state,'ListFields'):
-                collect_present(state,output=fields);times.append(monotonic()-t);ok+=1
-                print(f'Sample {idx+1}: {len(fields)} distinct paths')
-            else:
-                print(f'Sample {idx+1}: request failed')
-            if idx+1<args.samples: sleep(args.interval)
-    finally:
-        if bc.connection is not None: bc.connection.close()
-    if not ok: raise SystemExit('No successful responses, no output created.')
-    write_markdown(fields,args.output,ok,times)
-    print(f'Saved {args.output}')
-if __name__=='__main__': main()
+        if not args.host:
+            args.host = Path(".local/host").read_text().strip()
+            if not args.pin and not args.ca:
+                args.pin = Path(".local/pin").read_text().strip()
+        if args.pin is not None:
+            args.pin = bytes.fromhex(args.pin.replace(":", ""))
+            if len(args.pin) != 32:
+                parser.error("expected a SHA256 fingerprint")
+        password = read_password(args.host, args.password_file)
+        fields = asyncio.run(inspect_state(args, password))
+    except (OSError, EOFError, ValueError, Denied, ProtocolError, DecodeError) as error:
+        parser.exit(1, f"Field inspection failed ({type(error).__name__})\n")
+    for path, (kind, cardinality) in sorted(fields.items()):
+        print(path, kind, cardinality, sep="\t")
+
+
+if __name__ == "__main__":
+    main()

@@ -2,48 +2,18 @@
 """Export BCAPI protobuf field paths to Markdown without executing the vendor modules.
 
 Usage:
-  python3 bcapi_schema_export.py /path/to/rajant_api --output BCAPI_schema.md
-  python3 bcapi_schema_export.py /path/to/rajant_api --root State --output BCAPI_state.md
+  ./run.sh schema /path/to/rajant_api --output BCAPI_schema.md
+  ./run.sh schema /path/to/rajant_api --root State --output BCAPI_state.md
 
 Only schema declarations are read; no network connection or credentials are used.
 """
 import argparse
-import ast
 from pathlib import Path
+
+from bridge.bcapi.protobuf import descriptor_bytes, fields
 
 TYPES = {1:'double',2:'float',3:'int64',4:'uint64',5:'int32',6:'fixed64',7:'fixed32',8:'bool',9:'string',10:'group',11:'message',12:'bytes',13:'uint32',14:'enum',15:'sfixed32',16:'sfixed64',17:'sint32',18:'sint64'}
 LABELS = {1:'optional',2:'required',3:'repeated'}
-
-def varint(buf, i):
-    n = shift = 0
-    while i < len(buf):
-        b = buf[i]; i += 1
-        n |= (b & 127) << shift
-        if not b & 128:
-            return n, i
-        shift += 7
-        if shift > 70: raise ValueError('Invalid varint')
-    raise ValueError('Truncated varint')
-
-def fields(buf):
-    result = {}
-    i = 0
-    while i < len(buf):
-        tag, i = varint(buf, i)
-        num, wire = tag >> 3, tag & 7
-        if num == 0: raise ValueError('Invalid field number')
-        if wire == 0: val, i = varint(buf, i)
-        elif wire == 2:
-            n, i = varint(buf, i)
-            if i + n > len(buf): raise ValueError('Truncated length-delimited value')
-            val = buf[i:i+n]; i += n
-        elif wire in (1,5):
-            n = 8 if wire == 1 else 4
-            if i + n > len(buf): raise ValueError('Truncated fixed value')
-            val = buf[i:i+n]; i += n
-        else: raise ValueError(f'Unsupported wire type {wire}')
-        result.setdefault(num, []).append(val)
-    return result
 
 def first(items, key, default=None):
     return items.get(key, [default])[0]
@@ -51,15 +21,6 @@ def first(items, key, default=None):
 def string(items, key, default=''):
     value = first(items,key)
     return value.decode('utf-8') if value is not None else default
-
-def descriptor_bytes(path):
-    tree = ast.parse(path.read_text(encoding='utf-8'))
-    for node in ast.walk(tree):
-        if (isinstance(node,ast.Call) and isinstance(node.func,ast.Attribute)
-            and node.func.attr == 'AddSerializedFile' and node.args):
-            val=ast.literal_eval(node.args[0])
-            if isinstance(val,bytes): return val
-    raise ValueError(f'No static serialized descriptor in {path}')
 
 def load_schema(directory):
     messages, enums, issues = {}, {}, []

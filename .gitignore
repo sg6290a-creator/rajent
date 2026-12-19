@@ -17,3 +17,6 @@ build/
 install/
 log/
 .local/
+
+runs/
+research_ledger.xlsx

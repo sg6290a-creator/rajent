@@ -1,0 +1,75 @@
+<!doctype html><html lang="ko"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Rajant | 무선망 관측</title>
+<style>
+*{box-sizing:border-box}body{margin:auto;max-width:1500px;padding:3vw;color:#183142;background:#f4f6f7;font:15px system-ui}
+header,article h3,footer{display:flex;align-items:center;justify-content:space-between;gap:12px}
+small,#status,footer{font:13px monospace;color:#546d79}h1{font-size:26px;letter-spacing:-1px}main{display:grid;grid-template-columns:2fr minmax(320px,1fr);gap:18px}
+section,article{background:white;border:1px solid #d8e0e3;border-radius:14px;overflow:hidden}
+section{position:relative;min-height:440px;background:#102d36;display:grid;align-items:center}
+svg{width:100%;display:block}text{fill:white;font:15px monospace}#empty{position:absolute;text-align:center;color:#a6c8cc;width:100%}
+article{padding:18px;margin-bottom:12px}article h3{margin:0 0 12px}b{color:#00776a}p{font:14px/1.7 monospace;margin:7px 0;overflow-wrap:anywhere}
+.dim{opacity:.6}footer{margin-top:16px;flex-wrap:wrap}#status{color:#00776a}
+@media(max-width:780px){main{display:block}section{margin-bottom:15px;min-height:280px}}
+</style>
+<header><div><small>RAJANT / BREADCRUMB</small><h1>무선망 관측</h1></div><span id="status">연결 중</span></header>
+<main><section><svg viewBox="0 0 800 560" aria-label="GPS 상대 위치 지도">
+<defs><pattern id="grid" width="40" height="40" patternUnits="userSpaceOnUse"><path d="M40 0H0V40" stroke="#24414a" fill="none"/></pattern>
+<marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path fill="#fff" d="M0 0L10 5L0 10Z"/></marker></defs>
+<rect width="800" height="560" fill="url(#grid)"/><text x="24" y="38">↑ N</text>
+<g id="layer"></g></svg><div id="empty">유효한 GPS 좌표를 기다리는 중</div></section>
+<aside id="cards"></aside></main>
+<footer><span>GPS 상대 위치 · 북쪽 기준 · 단위 m</span><span>신호와 출력은 장비 원시값 · 점선은 신호 미수신</span></footer>
+<script>
+const el=id=>document.getElementById(id), ns='http://www.w3.org/2000/svg';
+function draw(tag,attrs,label=''){
+ const e=document.createElementNS(ns,tag);for(const [k,v] of Object.entries(attrs))e.setAttribute(k,v);
+ e.textContent=label;el('layer').append(e);
+}
+function coord(raw,lat){
+ const m=(lat?/^(\d{2})(\d{2}(?:\.\d+)?)\s*([NS])$/:/^(\d{3})(\d{2}(?:\.\d+)?)\s*([EW])$/).exec(raw);
+ if(!m||+m[2]>=60)return NaN;
+ const v=+m[1]+m[2]/60;return v>(lat?90:180)?NaN:v*('SW'.includes(m[3])?-1:1)
+}
+function render(rows){
+ el('cards').replaceChildren();el('layer').replaceChildren();
+ let pts=new Map(),origin,extent=50;
+ for(const r of rows){
+  const n=r.node,g=n.gps||{},id=n.encapId??n.serial,age=Date.now()/1000-(r.cache_mtime_ns??r.host_ns)/1e9;
+  const stale=age>(r.cache_mtime_ns?65:10),lat=coord(g.gpsLat,true),lon=coord(g.gpsLong,false);
+  const fix=g.enabled!==false&&g.gpsStatus!==false&&(g.gpsStatus===true||g.gpsQuality>0)&&g.gpsQuality!==0;
+  const valid=fix&&Number.isFinite(lat+lon);
+  let a=document.createElement('article');if(stale)a.className='dim';
+  function line(tag,t){const e=document.createElement(tag);e.textContent=t;a.append(e)}
+  line('h3','Node '+(id??'—')+(stale?' · 갱신 지연':''));
+  line('small',r.source+' / '+age.toFixed(1)+' s / #'+r.sample);
+  line('p',valid?lat.toFixed(6)+', '+lon.toFixed(6):'GPS 위치 미확인');
+  line('p','Fix '+(g.gpsStatus??'—')+'   배터리 '+(n.battery?.capacityPercent??'—')+' %');
+  for(const w of n.wireless)line('p',(w.name??w.key)+'  CH '+(w.channel??'—')+'  TX '+(w.txpower??'—')+'  Noise '+(w.noise??'—'));
+  line('b','무선 Peer '+n.links.length);
+  for(const l of n.links)line('p','→ '+(l.encapId??l.mac??'—')+'  Signal '+(l.signal??'—')+'  RSSI '+(l.rssi??'—')+'  Rate '+(l.rate??'—'));
+  el('cards').append(a);
+  if(stale||!valid||id==null)continue;
+  origin??=[lat,lon];let x=(lon-origin[1])*111195*Math.cos(origin[0]*Math.PI/180),y=(origin[0]-lat)*111195;
+  pts.set(id,{x,y,n});extent=Math.max(extent,Math.abs(x),Math.abs(y));
+ }
+ let k=200/extent;el('empty').hidden=pts.size>0;
+ for(const p of pts.values()){p.x=400+p.x*k;p.y=280+p.y*k}
+ for(const p of pts.values())for(const l of p.n.links){
+  let q=pts.get(l.encapId);if(!q)continue;
+  let d=Math.hypot(q.x-p.x,q.y-p.y);if(d<35)continue;
+  let u=(q.x-p.x)/d,v=(q.y-p.y)/d;
+  draw('line',{x1:p.x-6*v,y1:p.y+6*u,x2:q.x-16*u-6*v,y2:q.y-16*v+6*u,stroke:l.signal==null?'#aec5cd':'#79e9d4','stroke-width':2,'stroke-dasharray':l.signal==null?'5 4':'none','marker-end':'url(#arrow)'});
+  draw('text',{x:(p.x+q.x)/2-22*v,y:(p.y+q.y)/2+22*u,'text-anchor':'middle'},l.signal??'?')
+ }
+ for(const [id,p] of pts){draw('circle',{cx:p.x,cy:p.y,r:11,fill:'#57dfbd',stroke:'white','stroke-width':3});draw('text',{x:p.x,y:p.y-24,'text-anchor':'middle'},id)}
+ draw('path',{d:'M25 514v6h80v-6',fill:'none',stroke:'white'});draw('text',{x:25,y:545},(80/k).toFixed(1)+' m')
+}
+let last=[];
+async function refresh(){
+ try{const res=await fetch('/api/nodes',{signal:AbortSignal.timeout(1800)});if(!res.ok)throw Error();last=await res.json();el('status').textContent=last.length+'대 관측 · '+new Date().toLocaleTimeString()}
+ catch{el('status').textContent='수집기 연결 끊김'}
+ render(last);setTimeout(refresh,1000)
+}
+refresh()
+</script></html>
