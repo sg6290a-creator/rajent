@@ -18,6 +18,32 @@ cd rajent                                # 클론한 저장소 폴더로 이동
 ./run.sh lab --web 8765                  # 로컬 지도 + HTTP API + JSONL
 ```
 
+### ROS 2 배포판별 실행
+
+설치한 배포판에 맞는 한 블록만 새 터미널에서 실행한다. `--ros2`는 현재 `ROS_DISTRO`를 우선 사용한다. 환경을 불러오지 않았다면 Jazzy, Humble 순으로 찾는다.
+
+```bash
+# Humble / Ubuntu 22.04
+source /opt/ros/humble/setup.bash
+./ui.sh lab --ros2
+```
+
+```bash
+# Jazzy / Ubuntu 24.04
+source /opt/ros/jazzy/setup.bash
+./ui.sh lab --ros2
+```
+
+표 없이 발행하려면 두 버전 모두 `./run.sh lab --ros2`를 사용한다. 수집기는 Python 3.12로 유지한다. Humble은 `ros2_humble.py`가 시스템 Python 3.10 발행기를 따로 실행하고, Jazzy는 `ros2_jazzy.py`가 수집기 안에서 발행한다. 두 버전의 토픽 이름과 타입은 `bridge/output/ros2.py`에서 관리한다.
+
+Humble에서 토픽을 확인할 때는 2절의 Jazzy 명령 대신 다른 터미널에서 다음을 실행한다.
+
+```bash
+source /opt/ros/humble/setup.bash
+export ROS_LOCALHOST_ONLY=1
+ros2 topic list -t | grep '^/rajant/'
+```
+
 ### 다른 PC에서 처음 실행할 때
 
 저장소 루트에서 아래 명령을 실행한다. 기존 PC의 가상환경이나 로그는 복사할 필요가 없다.

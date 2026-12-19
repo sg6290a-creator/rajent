@@ -1,5 +1,6 @@
 import asyncio
 import json
+import os
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
 from queue import Queue, Empty
@@ -12,7 +13,10 @@ async def output_stream(port, terminal=False, ros2=False):
     queue = Queue(maxsize=64)
     dropped = 0
     if ros2:
-        from .ros2 import RosPublisher
+        if os.environ.get("ROS_DISTRO") == "humble":
+            from .ros2_humble import RosPublisher
+        else:
+            from .ros2_jazzy import RosPublisher
         publisher = RosPublisher()
     if terminal:
         from .terminal import Terminal

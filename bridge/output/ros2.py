@@ -1,9 +1,4 @@
-import os
 import re
-import sys
-
-sys.path.append("/usr/lib/python3/dist-packages")
-os.environ.setdefault("ROS_AUTOMATIC_DISCOVERY_RANGE", "LOCALHOST")
 
 import rclpy
 from rclpy.signals import SignalHandlerOptions

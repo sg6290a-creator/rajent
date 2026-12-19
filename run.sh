@@ -6,8 +6,14 @@ mode=${1:-lab}
 if [ "$#" -gt 0 ]; then shift; fi
 for arg in "$@"; do
   if [ "$arg" = --ros2 ] && [ -z "${ROS_DISTRO:-}" ]; then
+    distro=jazzy
+    if [ ! -r /opt/ros/jazzy/setup.sh ]; then distro=humble; fi
+    if [ ! -r "/opt/ros/$distro/setup.sh" ]; then
+      echo "Source your ROS 2 setup.bash before using --ros2" >&2
+      exit 1
+    fi
     set +u
-    . /opt/ros/jazzy/setup.sh
+    . "/opt/ros/$distro/setup.sh"
     set -u
   fi
 done
